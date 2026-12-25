@@ -1,121 +1,520 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PolarPatternChart } from './components/PolarPatternChart'
+import { ViewportCanvas, type ViewportHandle } from './components/ViewportCanvas'
+import {
+  BEAM_PRESETS,
+  computeRFMetrics,
+  FREQUENCY_SPECS,
+  type ArrayDimension,
+  type BeamPreset,
+  type FrequencyBand,
+  type PhasedArrayConfig,
+  type SlicePlane,
+  type TaperWindow,
+} from './lib/phasedArray'
+import type { RendererStats } from './lib/webglBeamRenderer'
 
-function App() {
-  const [count, setCount] = useState(0)
+const ARRAY_SIZES: ArrayDimension[] = [4, 8, 12, 16]
+const TAPER_OPTIONS: { id: TaperWindow; label: string }[] = [
+  { id: 'uniform', label: 'Uniform' },
+  { id: 'hann', label: 'Hann' },
+  { id: 'hamming', label: 'Hamming' },
+  { id: 'chebyshev', label: 'Chebyshev' },
+]
+const SLICE_OPTIONS: { id: SlicePlane; label: string }[] = [
+  { id: 'none', label: 'Off' },
+  { id: 'x', label: 'X' },
+  { id: 'y', label: 'Y' },
+  { id: 'z', label: 'Z' },
+]
+
+function formatSignedDeg(deg: number): string {
+  return deg > 0 ? `+${deg.toFixed(0)}°` : `${deg.toFixed(0)}°`
+}
+
+function formatDb(val: number): string {
+  return Math.abs(val) < 0.05 ? '0.0' : val.toFixed(1)
+}
+
+export function App() {
+  const viewportRef = useRef<ViewportHandle>(null)
+
+  const [activePresetId, setActivePresetId] = useState<string>(BEAM_PRESETS[0].id)
+  const [config, setConfig] = useState<PhasedArrayConfig>(BEAM_PRESETS[0].config)
+  const [exposure, setExposure] = useState<number>(BEAM_PRESETS[0].exposure ?? 1.15)
+  const [slicePlane, setSlicePlane] = useState<SlicePlane>(BEAM_PRESETS[0].slicePlane ?? 'none')
+  const [autoOrbit, setAutoOrbit] = useState<boolean>(true)
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
+  const [stats, setStats] = useState<RendererStats>({
+    fps: 60,
+    rendererName: 'WebGL2',
+    steps: 84,
+  })
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [drawerOpen])
+
+  const metrics = useMemo(() => computeRFMetrics(config), [config])
+  const freqSpec = FREQUENCY_SPECS[config.frequencyBand]
+
+  const rendererOptions = useMemo(
+    () => ({
+      exposure,
+      slicePlane,
+      autoOrbit,
+    }),
+    [exposure, slicePlane, autoOrbit],
+  )
+
+  const handleStats = useCallback((nextStats: RendererStats) => {
+    setStats(nextStats)
+  }, [])
+
+  const applyPreset = (preset: BeamPreset) => {
+    setActivePresetId(preset.id)
+    setConfig({ ...preset.config })
+    if (preset.exposure !== undefined) setExposure(preset.exposure)
+    if (preset.slicePlane !== undefined) setSlicePlane(preset.slicePlane)
+  }
+
+  const updateConfig = <K extends keyof PhasedArrayConfig>(key: K, value: PhasedArrayConfig[K]) => {
+    setActivePresetId('custom')
+    setConfig((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const handleArraySizeChange = (size: ArrayDimension) => {
+    setActivePresetId('custom')
+    setConfig((prev) => ({ ...prev, nx: size, ny: size }))
+  }
+
+  const handleFrequencyChange = (band: FrequencyBand) => {
+    updateConfig('frequencyBand', band)
+  }
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
+    <div className="app-shell">
+      {/* Full-bleed 3D WebGL2 Volumetric Canvas */}
+      <main className="viewport-stage">
+        <ViewportCanvas
+          ref={viewportRef}
+          config={config}
+          options={rendererOptions}
+          onStats={handleStats}
+        />
+      </main>
+
+      {/* Top Editorial Bar: Brand + Quick Presets */}
+      <header className="top-bar">
+        <div className="brand-block">
+          <div className="brand-title-row">
+            <h1 className="brand-title">BEAMFIELD</h1>
+            <span className="brand-version">5G NR UPA</span>
+          </div>
+          <p className="brand-subtitle brand-subtitle-full">
+            {config.nx}×{config.ny} Massive MIMO · {freqSpec.label} ·{' '}
+            {metrics.apertureWidthMm.toFixed(0)}×{metrics.apertureHeightMm.toFixed(0)} mm
+          </p>
+          <p className="brand-subtitle brand-subtitle-compact">
+            {config.nx}×{config.ny} UPA · {freqSpec.shortLabel} · {metrics.apertureWidthMm.toFixed(0)}{' '}
+            mm
           </p>
         </div>
+
+        <nav className="presets-bar" aria-label="Beamforming presets">
+          {BEAM_PRESETS.map((preset) => {
+            const isActive = activePresetId === preset.id
+            return (
+              <button
+                key={preset.id}
+                id={`preset-${preset.id}`}
+                type="button"
+                className={`preset-btn${isActive ? ' is-active' : ''}`}
+                title={preset.description}
+                onClick={() => applyPreset(preset)}
+              >
+                <span className="preset-label-full">{preset.name}</span>
+                <span className="preset-label-short">{preset.shortName}</span>
+              </button>
+            )
+          })}
+        </nav>
+
         <button
+          id="mobile-inspector-toggle"
           type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
+          className="mobile-drawer-toggle"
+          aria-expanded={drawerOpen}
+          aria-controls="instrument-rail"
+          onClick={() => setDrawerOpen(true)}
         >
-          Count is {count}
+          Controls
         </button>
-      </section>
+      </header>
 
-      <div className="ticks"></div>
+      {/* Bottom-Left Telemetry HUD + Shader Info */}
+      <section className="telemetry-dock" aria-label="Live RF telemetry readouts">
+        <div className="telemetry-grid">
+          <div className="metric-cell">
+            <span className="metric-label">Directivity</span>
+            <span className="metric-value" id="metric-directivity">
+              {metrics.peakDirectivityDbi.toFixed(1)}
+              <span className="metric-unit"> dBi</span>
+            </span>
+          </div>
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
+          <div className="metric-cell">
+            <span className="metric-label">HPBW (Az / El)</span>
+            <span className="metric-value" id="metric-hpbw">
+              {metrics.hpbwAzimuthDeg.toFixed(1)}°
+              <span className="metric-sep">/</span>
+              {metrics.hpbwElevationDeg.toFixed(1)}°
+            </span>
+          </div>
+
+          <div className="metric-cell">
+            <span className="metric-label">First SLL</span>
+            <span className="metric-value" id="metric-sll">
+              {formatDb(metrics.firstSidelobeLevelDb)}
+              <span className="metric-unit"> dB</span>
+            </span>
+          </div>
+
+          <div className="metric-cell metric-cell-status">
+            <span className="metric-label">Grating Lobe</span>
+            <div className="status-row">
+              <span
+                id="metric-grating-badge"
+                className={`status-badge ${metrics.gratingLobeRisk ? 'status-warn' : 'status-ok'}`}
+              >
+                {metrics.gratingLobeRisk ? 'RISK' : 'CLEAR'}
+              </span>
+              <span className="status-threshold">
+                d/λ {metrics.gratingLobeRisk ? '>' : '≤'} {metrics.gratingLobeThreshold.toFixed(2)}
+              </span>
+            </div>
+          </div>
         </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
+
+        <div className="shader-meta-row">
+          <div className="shader-badge" id="shader-info-badge">
+            <span>WebGL2</span>
+            <span className="meta-dot">·</span>
+            <span>GLSL 300 es</span>
+            <span className="meta-dot">·</span>
+            <span>Ray Marching ({stats.steps} steps)</span>
+            <span className="meta-dot">·</span>
+            <span className="fps-value">{stats.fps} FPS</span>
+          </div>
+
+          <div className="colormap-scale" aria-label="Field intensity colormap scale">
+            <span className="scale-tick">-34 dB</span>
+            <span className="scale-bar" />
+            <span className="scale-tick">0 dB</span>
+          </div>
         </div>
       </section>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+      {/* Mobile backdrop for slide-over control rail */}
+      {drawerOpen && (
+        <div
+          className="drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+        />
+      )}
+
+      {/* Right-Side Translucent Scientific Instrument Control Rail */}
+      <aside
+        id="instrument-rail"
+        className={`control-rail${drawerOpen ? ' is-open' : ''}`}
+        aria-label="Phased array and renderer controls"
+      >
+        <div className="drawer-header">
+          <span className="drawer-header-title">Instrument Controls</span>
+          <button
+            id="mobile-drawer-close"
+            type="button"
+            className="drawer-close-btn"
+            aria-label="Close instrument controls"
+            onClick={() => setDrawerOpen(false)}
+          >
+            Close ✕
+          </button>
+        </div>
+
+        <div className="rail-scroll">
+          {/* Section 1: Array Geometry & Band */}
+          <section className="control-section">
+            <div className="section-header-row">
+              <span className="section-label">Array Architecture</span>
+              <span className="section-meta">{metrics.elementCount} elements</span>
+            </div>
+
+            <div className="segmented-control two-col" role="group" aria-label="Frequency band">
+              <button
+                id="band-sub6"
+                type="button"
+                className={`seg-btn${config.frequencyBand === 'sub6_3_5ghz' ? ' is-active' : ''}`}
+                onClick={() => handleFrequencyChange('sub6_3_5ghz')}
+              >
+                3.5 GHz Sub-6
+              </button>
+              <button
+                id="band-mmwave"
+                type="button"
+                className={`seg-btn${config.frequencyBand === 'mmwave_28ghz' ? ' is-active' : ''}`}
+                onClick={() => handleFrequencyChange('mmwave_28ghz')}
+              >
+                28 GHz mmWave
+              </button>
+            </div>
+
+            <div className="segmented-control four-col" role="group" aria-label="Array dimensions">
+              {ARRAY_SIZES.map((sz) => (
+                <button
+                  key={sz}
+                  id={`array-size-${sz}`}
+                  type="button"
+                  className={`seg-btn${config.nx === sz ? ' is-active' : ''}`}
+                  onClick={() => handleArraySizeChange(sz)}
+                >
+                  {sz}×{sz}
+                </button>
+              ))}
+            </div>
+
+            <div className="slider-group">
+              <div className="slider-header">
+                <label htmlFor="slider-dlambda">Element Spacing d/λ</label>
+                <span className={`slider-readout${metrics.gratingLobeRisk ? ' text-warn' : ''}`}>
+                  {config.dLambda.toFixed(2)} λ
+                </span>
+              </div>
+              <input
+                id="slider-dlambda"
+                type="range"
+                min={0.3}
+                max={1.2}
+                step={0.01}
+                value={config.dLambda}
+                onChange={(e) => updateConfig('dLambda', parseFloat(e.target.value))}
+              />
+            </div>
+          </section>
+
+          {/* Section 2: Electronic Beam Steering */}
+          <section className="control-section">
+            <div className="section-header-row">
+              <span className="section-label">Beam Steering (Beam 1)</span>
+              <button
+                id="btn-boresight"
+                type="button"
+                className="inline-action"
+                onClick={() => {
+                  setActivePresetId('custom')
+                  setConfig((prev) => ({
+                    ...prev,
+                    steerAzimuthDeg: 0,
+                    steerElevationDeg: 0,
+                  }))
+                }}
+              >
+                Boresight
+              </button>
+            </div>
+
+            <div className="slider-group">
+              <div className="slider-header">
+                <label htmlFor="slider-az1">Azimuth φ</label>
+                <span className="slider-readout">{formatSignedDeg(config.steerAzimuthDeg)}</span>
+              </div>
+              <input
+                id="slider-az1"
+                type="range"
+                min={-60}
+                max={60}
+                step={1}
+                value={config.steerAzimuthDeg}
+                onChange={(e) => updateConfig('steerAzimuthDeg', parseFloat(e.target.value))}
+              />
+            </div>
+
+            <div className="slider-group">
+              <div className="slider-header">
+                <label htmlFor="slider-el1">Elevation θ</label>
+                <span className="slider-readout">{formatSignedDeg(config.steerElevationDeg)}</span>
+              </div>
+              <input
+                id="slider-el1"
+                type="range"
+                min={-45}
+                max={45}
+                step={1}
+                value={config.steerElevationDeg}
+                onChange={(e) => updateConfig('steerElevationDeg', parseFloat(e.target.value))}
+              />
+            </div>
+          </section>
+
+          {/* Section 3: Amplitude Taper & MU-MIMO */}
+          <section className="control-section">
+            <div className="section-header-row">
+              <span className="section-label">Amplitude Taper</span>
+              <span className="section-meta">
+                η {(metrics.taperEfficiency * 100).toFixed(0)}%
+              </span>
+            </div>
+
+            <div className="segmented-control four-col" role="group" aria-label="Taper window">
+              {TAPER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  id={`taper-${opt.id}`}
+                  type="button"
+                  className={`seg-btn${config.taper === opt.id ? ' is-active' : ''}`}
+                  onClick={() => updateConfig('taper', opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="toggle-row">
+              <div className="toggle-copy">
+                <span className="toggle-title">Dual-Beam MU-MIMO</span>
+                <span className="toggle-desc">Complex weight superposition</span>
+              </div>
+              <button
+                id="toggle-dual-beam"
+                type="button"
+                role="switch"
+                aria-checked={config.dualBeam}
+                className={`switch-btn${config.dualBeam ? ' is-on' : ''}`}
+                onClick={() => updateConfig('dualBeam', !config.dualBeam)}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+
+            {config.dualBeam && (
+              <div className="dual-beam-sliders">
+                <div className="slider-group">
+                  <div className="slider-header">
+                    <label htmlFor="slider-az2">Beam 2 Azimuth φ₂</label>
+                    <span className="slider-readout">{formatSignedDeg(config.beam2AzimuthDeg)}</span>
+                  </div>
+                  <input
+                    id="slider-az2"
+                    type="range"
+                    min={-60}
+                    max={60}
+                    step={1}
+                    value={config.beam2AzimuthDeg}
+                    onChange={(e) => updateConfig('beam2AzimuthDeg', parseFloat(e.target.value))}
+                  />
+                </div>
+
+                <div className="slider-group">
+                  <div className="slider-header">
+                    <label htmlFor="slider-el2">Beam 2 Elevation θ₂</label>
+                    <span className="slider-readout">
+                      {formatSignedDeg(config.beam2ElevationDeg)}
+                    </span>
+                  </div>
+                  <input
+                    id="slider-el2"
+                    type="range"
+                    min={-45}
+                    max={45}
+                    step={1}
+                    value={config.beam2ElevationDeg}
+                    onChange={(e) => updateConfig('beam2ElevationDeg', parseFloat(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Section 4: Volumetric Optics & Cross-Section Slicer */}
+          <section className="control-section">
+            <div className="section-header-row">
+              <span className="section-label">Volumetric Optics</span>
+              <div className="optics-actions">
+                <button
+                  id="btn-auto-orbit"
+                  type="button"
+                  className={`chip-toggle${autoOrbit ? ' is-active' : ''}`}
+                  onClick={() => setAutoOrbit((prev) => !prev)}
+                >
+                  Auto-Orbit
+                </button>
+                <button
+                  id="btn-reset-view"
+                  type="button"
+                  className="chip-toggle"
+                  onClick={() => viewportRef.current?.resetCamera()}
+                >
+                  Reset View
+                </button>
+              </div>
+            </div>
+
+            <div className="slider-group">
+              <div className="slider-header">
+                <label htmlFor="slider-exposure">Exposure / Density</label>
+                <span className="slider-readout">{exposure.toFixed(2)}×</span>
+              </div>
+              <input
+                id="slider-exposure"
+                type="range"
+                min={0.5}
+                max={2.2}
+                step={0.05}
+                value={exposure}
+                onChange={(e) => setExposure(parseFloat(e.target.value))}
+              />
+            </div>
+
+            <div className="slice-row">
+              <span className="slice-label">Cross-Section Slice</span>
+              <div className="segmented-control four-col compact" role="group" aria-label="Slice plane">
+                {SLICE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    id={`slice-${opt.id}`}
+                    type="button"
+                    className={`seg-btn${slicePlane === opt.id ? ' is-active' : ''}`}
+                    onClick={() => setSlicePlane(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Section 5: Synchronized 2D Polar Pattern Cut */}
+          <PolarPatternChart
+            azimuthCut={metrics.azimuthCut}
+            elevationCut={metrics.elevationCut}
+            steerAzimuthDeg={config.steerAzimuthDeg}
+            steerElevationDeg={config.steerElevationDeg}
+            dualBeam={config.dualBeam}
+            beam2AzimuthDeg={config.beam2AzimuthDeg}
+          />
+
+          <p className="viewport-hint">
+            Drag canvas to orbit · Scroll / pinch to zoom · Double-click to reset
+          </p>
+        </div>
+      </aside>
+    </div>
   )
 }
 
