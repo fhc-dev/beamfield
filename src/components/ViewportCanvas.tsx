@@ -1,4 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import type { CameraProjectionState } from '../lib/beamExplainer'
 import type { PhasedArrayConfig } from '../lib/phasedArray'
 import {
   WebGLBeamRenderer,
@@ -14,21 +15,33 @@ interface ViewportCanvasProps {
   config: PhasedArrayConfig
   options: RendererOptions
   onStats: (stats: RendererStats) => void
+  onCameraFrame?: (camera: CameraProjectionState) => void
   ref?: Ref<ViewportHandle>
 }
 
-export function ViewportCanvas({ config, options, onStats, ref }: ViewportCanvasProps) {
+export function ViewportCanvas({
+  config,
+  options,
+  onStats,
+  onCameraFrame,
+  ref,
+}: ViewportCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<WebGLBeamRenderer | null>(null)
   const initialConfigRef = useRef(config)
   const initialOptionsRef = useRef(options)
   const onStatsRef = useRef(onStats)
+  const onCameraFrameRef = useRef(onCameraFrame)
 
   const [webglError, setWebglError] = useState<string | null>(null)
 
   useEffect(() => {
     onStatsRef.current = onStats
   }, [onStats])
+
+  useEffect(() => {
+    onCameraFrameRef.current = onCameraFrame
+  }, [onCameraFrame])
 
   useImperativeHandle(
     ref,
@@ -51,6 +64,7 @@ export function ViewportCanvas({ config, options, onStats, ref }: ViewportCanvas
         initialConfigRef.current,
         initialOptionsRef.current,
         (stats) => onStatsRef.current(stats),
+        (camera) => onCameraFrameRef.current?.(camera),
       )
       rendererRef.current = renderer
     } catch (err) {
