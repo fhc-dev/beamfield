@@ -68,6 +68,9 @@ export function PolarPatternChart({
   const [steer1X, steer1Y] = polarToSvg(steerAzimuthDeg, MAX_R + 5)
   const [steer2X, steer2Y] = polarToSvg(beam2AzimuthDeg, MAX_R + 5)
 
+  const azLabel = Math.round(steerAzimuthDeg)
+  const elLabel = Math.round(steerElevationDeg)
+
   return (
     <div className="polar-card">
       <div className="polar-header">
@@ -75,11 +78,11 @@ export function PolarPatternChart({
         <div className="polar-legend">
           <span className="legend-item">
             <span className="legend-swatch swatch-az" />
-            Az {steerAzimuthDeg >= 0 ? `+${steerAzimuthDeg}°` : `${steerAzimuthDeg}°`}
+            Az {azLabel > 0 ? `+${azLabel}°` : `${azLabel}°`}
           </span>
           <span className="legend-item">
             <span className="legend-swatch swatch-el" />
-            El {steerElevationDeg >= 0 ? `+${steerElevationDeg}°` : `${steerElevationDeg}°`}
+            El {elLabel > 0 ? `+${elLabel}°` : `${elLabel}°`}
           </span>
         </div>
       </div>

@@ -10,12 +10,16 @@ import {
   type TaperWindow,
 } from './phasedArray'
 
-export type ExplanationTone = 'normal' | 'dual' | 'taper' | 'warning'
+export type ExplanationTone = 'normal' | 'dual' | 'taper' | 'warning' | 'tracking'
 
 export interface BeamExplanation {
   tone: ExplanationTone
   badge: string
   text: string
+}
+
+export interface BeamExplanationOptions {
+  isTracking?: boolean
 }
 
 export interface CameraProjectionState {
@@ -60,15 +64,34 @@ const TAPER_LABELS: Record<TaperWindow, string> = {
 export function getBeamExplanation(
   config: PhasedArrayConfig,
   metrics: Pick<RFMetrics, 'gratingLobeRisk' | 'firstSidelobeLevelDb'>,
+  options?: BeamExplanationOptions,
 ): BeamExplanation {
   const isTapered = config.taper !== 'uniform'
   const taperLabel = TAPER_LABELS[config.taper]
+  const isTracking = Boolean(options?.isTracking)
 
   if (config.dLambda > 0.55 && metrics.gratingLobeRisk) {
     return {
       tone: 'warning',
-      badge: 'Grating Lobe Warning',
-      text: 'Warning: Antennas are spaced too far apart (d > 0.5λ), causing fake ghost beams (grating lobes) that waste power and create interference.',
+      badge: isTracking ? 'Beam Tracking · Grating Warning' : 'Grating Lobe Warning',
+      text: isTracking
+        ? 'Warning: Tracking Phone #1, but antennas are spaced too far apart (d > 0.5λ), causing fake ghost beams (grating lobes) that waste power and create interference.'
+        : 'Warning: Antennas are spaced too far apart (d > 0.5λ), causing fake ghost beams (grating lobes) that waste power and create interference.',
+    }
+  }
+
+  if (isTracking) {
+    if (config.dualBeam) {
+      return {
+        tone: 'dual',
+        badge: 'Beam Tracking',
+        text: 'Live 5G Beam Tracking: Phone #1 and Phone #2 are moving across the sector while the phased array continuously steers two independent beams to stay locked on both targets.',
+      }
+    }
+    return {
+      tone: 'tracking',
+      badge: 'Beam Tracking',
+      text: 'Live 5G Beam Tracking: Phone #1 is moving across the sector while the phased array continuously steers the beam to stay locked on target.',
     }
   }
 
