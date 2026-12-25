@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PolarPatternChart } from './components/PolarPatternChart'
+import {
+  TargetMarkersOverlay,
+  type TargetMarkersOverlayHandle,
+} from './components/TargetMarkersOverlay'
 import { ViewportCanvas, type ViewportHandle } from './components/ViewportCanvas'
+import { getBeamExplanation, type CameraProjectionState } from './lib/beamExplainer'
 import {
   BEAM_PRESETS,
   computeRFMetrics,
@@ -94,6 +99,7 @@ function formatDb(val: number): string {
 
 export function App() {
   const viewportRef = useRef<ViewportHandle>(null)
+  const markersOverlayRef = useRef<TargetMarkersOverlayHandle>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const hasHydratedUrlRef = useRef(false)
 
@@ -103,6 +109,7 @@ export function App() {
   const [exposure, setExposure] = useState<number>(initial.exposure)
   const [slicePlane, setSlicePlane] = useState<SlicePlane>(initial.slicePlane)
   const [autoOrbit, setAutoOrbit] = useState<boolean>(false)
+  const [showTargets, setShowTargets] = useState<boolean>(true)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [shareCopied, setShareCopied] = useState<boolean>(false)
   const [stats, setStats] = useState<RendererStats>({
@@ -151,6 +158,7 @@ export function App() {
   }, [])
 
   const metrics = useMemo(() => computeRFMetrics(config), [config])
+  const explanation = useMemo(() => getBeamExplanation(config, metrics), [config, metrics])
   const freqSpec = FREQUENCY_SPECS[config.frequencyBand]
 
   const rendererOptions = useMemo(
@@ -164,6 +172,10 @@ export function App() {
 
   const handleStats = useCallback((nextStats: RendererStats) => {
     setStats(nextStats)
+  }, [])
+
+  const handleCameraFrame = useCallback((camera: CameraProjectionState) => {
+    markersOverlayRef.current?.syncCamera(camera)
   }, [])
 
   const handleShareLink = useCallback(async () => {
@@ -208,13 +220,19 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Full-bleed 3D WebGL2 Volumetric Canvas */}
+      {/* Full-bleed 3D WebGL2 Volumetric Canvas + 3D-Projected Target Markers */}
       <main className="viewport-stage">
         <ViewportCanvas
           ref={viewportRef}
           config={config}
           options={rendererOptions}
           onStats={handleStats}
+          onCameraFrame={handleCameraFrame}
+        />
+        <TargetMarkersOverlay
+          ref={markersOverlayRef}
+          config={config}
+          visible={showTargets}
         />
       </main>
 
@@ -281,10 +299,23 @@ export function App() {
         </nav>
       </header>
 
-      {/* Bottom-Left Telemetry HUD + Shader Info */}
+      {/* Bottom-Left Plain-English Explainer + Telemetry HUD + Shader Info */}
       <section className="telemetry-dock" aria-label="Live RF telemetry readouts">
+        <div
+          id="beam-explainer-banner"
+          className={`explainer-banner tone-${explanation.tone}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="explainer-badge">{explanation.badge}</span>
+          <p className="explainer-text">{explanation.text}</p>
+        </div>
+
         <div className="telemetry-grid">
-          <div className="metric-cell">
+          <div
+            className="metric-cell"
+            title="Directivity: How tightly the array focuses radio energy compared to an omnidirectional antenna. Higher dBi means stronger signal reach."
+          >
             <span className="metric-label">Directivity</span>
             <span className="metric-value" id="metric-directivity">
               {metrics.peakDirectivityDbi.toFixed(1)}
@@ -292,7 +323,10 @@ export function App() {
             </span>
           </div>
 
-          <div className="metric-cell">
+          <div
+            className="metric-cell"
+            title="Half-Power Beamwidth (HPBW): Angular width of the main beam where signal power stays above 50% (-3 dB). Smaller degrees = sharper spotlight."
+          >
             <span className="metric-label">HPBW (Az / El)</span>
             <span className="metric-value" id="metric-hpbw">
               {metrics.hpbwAzimuthDeg.toFixed(1)}°
@@ -301,7 +335,10 @@ export function App() {
             </span>
           </div>
 
-          <div className="metric-cell">
+          <div
+            className="metric-cell"
+            title="Peak Sidelobe Level (First SLL): Strength of the loudest unintended side-leakage lobe compared to the main beam. More negative dB = less interference."
+          >
             <span className="metric-label">First SLL</span>
             <span className="metric-value" id="metric-sll">
               {formatDb(metrics.firstSidelobeLevelDb)}
@@ -309,7 +346,10 @@ export function App() {
             </span>
           </div>
 
-          <div className="metric-cell metric-cell-status">
+          <div
+            className="metric-cell metric-cell-status"
+            title="Grating Lobe Risk: Ghost beams appear when antenna spacing d/λ exceeds 1/(1 + sin|θ|), leaking full-power duplicates into unintended directions."
+          >
             <span className="metric-label">Grating Lobe</span>
             <div className="status-row">
               <span
@@ -405,18 +445,21 @@ export function App() {
               </button>
             </div>
 
-            <div className="segmented-control four-col" role="group" aria-label="Array dimensions">
-              {ARRAY_SIZES.map((sz) => (
-                <button
-                  key={sz}
-                  id={`array-size-${sz}`}
-                  type="button"
-                  className={`seg-btn${config.nx === sz ? ' is-active' : ''}`}
-                  onClick={() => handleArraySizeChange(sz)}
-                >
-                  {sz}×{sz}
-                </button>
-              ))}
+            <div className="control-stack">
+              <div className="segmented-control four-col" role="group" aria-label="Array dimensions">
+                {ARRAY_SIZES.map((sz) => (
+                  <button
+                    key={sz}
+                    id={`array-size-${sz}`}
+                    type="button"
+                    className={`seg-btn${config.nx === sz ? ' is-active' : ''}`}
+                    onClick={() => handleArraySizeChange(sz)}
+                  >
+                    {sz}×{sz}
+                  </button>
+                ))}
+              </div>
+              <p className="control-helper">More antennas = sharper, more focused beam</p>
             </div>
 
             <div className="slider-group">
@@ -435,13 +478,16 @@ export function App() {
                 value={config.dLambda}
                 onChange={(e) => updateConfig('dLambda', parseFloat(e.target.value))}
               />
+              <p className="control-helper">
+                Distance between antennas (&gt;0.5λ creates ghost beams)
+              </p>
             </div>
           </section>
 
           {/* Section 2: Electronic Beam Steering */}
           <section className="control-section">
             <div className="section-header-row">
-              <span className="section-label">Beam Steering (Beam 1)</span>
+              <span className="section-label">Beam Steering (Phone #1)</span>
               <button
                 id="btn-boresight"
                 type="button"
@@ -489,6 +535,9 @@ export function App() {
                 value={config.steerElevationDeg}
                 onChange={(e) => updateConfig('steerElevationDeg', parseFloat(e.target.value))}
               />
+              <p className="control-helper">
+                Steers the beam horizontally / vertically toward the phone
+              </p>
             </div>
           </section>
 
@@ -501,24 +550,29 @@ export function App() {
               </span>
             </div>
 
-            <div className="segmented-control four-col" role="group" aria-label="Taper window">
-              {TAPER_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  id={`taper-${opt.id}`}
-                  type="button"
-                  className={`seg-btn${config.taper === opt.id ? ' is-active' : ''}`}
-                  onClick={() => updateConfig('taper', opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div className="control-stack">
+              <div className="segmented-control four-col" role="group" aria-label="Taper window">
+                {TAPER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    id={`taper-${opt.id}`}
+                    type="button"
+                    className={`seg-btn${config.taper === opt.id ? ' is-active' : ''}`}
+                    onClick={() => updateConfig('taper', opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="control-helper">
+                Dims outer antennas to reduce side-leakage interference
+              </p>
             </div>
 
             <div className="toggle-row">
               <div className="toggle-copy">
                 <span className="toggle-title">Dual-Beam MU-MIMO</span>
-                <span className="toggle-desc">Complex weight superposition</span>
+                <span className="toggle-desc">Serve Phone #1 &amp; Phone #2 simultaneously</span>
               </div>
               <button
                 id="toggle-dual-beam"
@@ -536,7 +590,7 @@ export function App() {
               <div className="dual-beam-sliders">
                 <div className="slider-group">
                   <div className="slider-header">
-                    <label htmlFor="slider-az2">Beam 2 Azimuth φ₂</label>
+                    <label htmlFor="slider-az2">Phone #2 Azimuth φ₂</label>
                     <span className="slider-readout">{formatSignedDeg(config.beam2AzimuthDeg)}</span>
                   </div>
                   <input
@@ -552,7 +606,7 @@ export function App() {
 
                 <div className="slider-group">
                   <div className="slider-header">
-                    <label htmlFor="slider-el2">Beam 2 Elevation θ₂</label>
+                    <label htmlFor="slider-el2">Phone #2 Elevation θ₂</label>
                     <span className="slider-readout">
                       {formatSignedDeg(config.beam2ElevationDeg)}
                     </span>
@@ -577,6 +631,16 @@ export function App() {
               <span className="section-label">Volumetric Optics</span>
               <div className="optics-actions">
                 <button
+                  id="btn-toggle-targets"
+                  type="button"
+                  aria-pressed={showTargets}
+                  className={`chip-toggle${showTargets ? ' is-active' : ''}`}
+                  title="Show or hide 3D-projected 5G Array and Phone UE target markers"
+                  onClick={() => setShowTargets((prev) => !prev)}
+                >
+                  Targets
+                </button>
+                <button
                   id="btn-auto-orbit"
                   type="button"
                   className={`chip-toggle${autoOrbit ? ' is-active' : ''}`}
@@ -590,7 +654,7 @@ export function App() {
                   className="chip-toggle"
                   onClick={() => viewportRef.current?.resetCamera()}
                 >
-                  Reset View
+                  Reset
                 </button>
               </div>
             </div>

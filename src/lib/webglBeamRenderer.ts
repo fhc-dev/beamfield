@@ -3,6 +3,7 @@
  * Zero external 3D libraries — raw WebGL2 API + custom shaders.
  */
 
+import type { CameraProjectionState } from './beamExplainer'
 import {
   anglesToDirectionCosines,
   computeTaperWeights,
@@ -649,13 +650,17 @@ export class WebGLBeamRenderer {
   private lastReportedFps = 60
   private disposed = false
   private onStats?: (stats: RendererStats) => void
+  private onCameraFrame?: (camera: CameraProjectionState) => void
   private rendererName = 'WebGL2'
+  private viewportCssWidth = 0
+  private viewportCssHeight = 0
 
   constructor(
     canvas: HTMLCanvasElement,
     initialConfig: PhasedArrayConfig,
     initialOptions: RendererOptions,
     onStats?: (stats: RendererStats) => void,
+    onCameraFrame?: (camera: CameraProjectionState) => void,
   ) {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -675,6 +680,7 @@ export class WebGLBeamRenderer {
     this.config = initialConfig
     this.options = initialOptions
     this.onStats = onStats
+    this.onCameraFrame = onCameraFrame
     this.isHidden = typeof document !== 'undefined' ? document.hidden : false
 
     const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info')
@@ -786,6 +792,8 @@ export class WebGLBeamRenderer {
 
   public resize(): void {
     const rect = this.canvas.getBoundingClientRect()
+    this.viewportCssWidth = rect.width
+    this.viewportCssHeight = rect.height
     const baseDpr = this.isSoftwareGpu ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.75)
     const effectiveScale = baseDpr * this.renderScale
     const width = Math.max(1, Math.floor(rect.width * effectiveScale))
@@ -1083,10 +1091,18 @@ export class WebGLBeamRenderer {
     const gl = this.gl
     const [cx, cy, cz] = this.targetCenter
 
+    // Pull back gracefully on narrow portrait viewports so the full 3D beam and target markers fit
+    const aspect =
+      this.viewportCssHeight > 0
+        ? this.viewportCssWidth / this.viewportCssHeight
+        : this.canvas.width / Math.max(this.canvas.height, 1)
+    const portraitScale = aspect < 0.95 ? Math.min(2.15, 0.95 / Math.max(0.44, aspect)) : 1.0
+    const effectiveDistance = this.distance * portraitScale
+
     const cosPitch = Math.cos(this.pitch)
-    const camX = cx + this.distance * cosPitch * Math.sin(this.yaw)
-    const camY = cy + this.distance * Math.sin(this.pitch)
-    const camZ = cz + this.distance * cosPitch * Math.cos(this.yaw)
+    const camX = cx + effectiveDistance * cosPitch * Math.sin(this.yaw)
+    const camY = cy + effectiveDistance * Math.sin(this.pitch)
+    const camZ = cz + effectiveDistance * cosPitch * Math.cos(this.yaw)
 
     let fx = cx - camX
     let fy = cy - camY
@@ -1112,13 +1128,15 @@ export class WebGLBeamRenderer {
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.afLutTex)
 
+    const fovScale = Math.tan((44 * Math.PI) / 360)
+
     gl.uniform2f(this.uniforms.uResolution, this.canvas.width, this.canvas.height)
     gl.uniform1f(this.uniforms.uTime, elapsedSec)
     gl.uniform3f(this.uniforms.uCamPos, camX, camY, camZ)
     gl.uniform3f(this.uniforms.uCamForward, fx, fy, fz)
     gl.uniform3f(this.uniforms.uCamRight, rx, ry, rz)
     gl.uniform3f(this.uniforms.uCamUp, ux, uy, uz)
-    gl.uniform1f(this.uniforms.uFovScale, Math.tan((44 * Math.PI) / 360))
+    gl.uniform1f(this.uniforms.uFovScale, fovScale)
 
     gl.uniform1i(this.uniforms.uNx, this.config.nx)
     gl.uniform1i(this.uniforms.uNy, this.config.ny)
@@ -1135,5 +1153,17 @@ export class WebGLBeamRenderer {
     gl.uniform1i(this.uniforms.uMarchSteps, this.marchSteps)
 
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    if (this.onCameraFrame) {
+      this.onCameraFrame({
+        camPos: [camX, camY, camZ],
+        camForward: [fx, fy, fz],
+        camRight: [rx, ry, rz],
+        camUp: [ux, uy, uz],
+        fovScale,
+        viewportWidth: this.viewportCssWidth,
+        viewportHeight: this.viewportCssHeight,
+      })
+    }
   }
 }

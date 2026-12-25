@@ -841,6 +841,204 @@ input[type='range']::-moz-range-thumb {
   color: var(--text-muted);
 }
 
+/* 3D-Projected Base Station & Phone UE Target Markers Overlay */
+.target-markers-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.target-markers-overlay.is-hidden {
+  display: none;
+}
+
+.target-lines-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.target-line {
+  stroke-width: 1.15;
+  stroke-dasharray: 4 4;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.target-line-ue1 {
+  stroke: rgba(34, 211, 238, 0.56);
+}
+
+.target-line-ue2 {
+  stroke: rgba(251, 191, 36, 0.62);
+}
+
+.target-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  will-change: transform;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.target-pin-origin {
+  margin-left: -4px;
+  margin-top: -4px;
+}
+
+.target-pin-ue1,
+.target-pin-ue2 {
+  margin-left: -12px;
+  margin-top: -12px;
+}
+
+.target-pin-ue1 {
+  color: var(--accent-cyan);
+}
+
+.target-pin-ue2 {
+  color: var(--accent-gold);
+}
+
+.origin-diamond {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+  background: rgba(226, 238, 252, 0.92);
+  border: 1px solid rgba(5, 7, 13, 0.85);
+  box-shadow: 0 0 8px rgba(148, 179, 214, 0.55);
+  flex-shrink: 0;
+}
+
+.reticle-svg {
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.45));
+}
+
+.target-pin-ue2 .reticle-svg {
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.45));
+}
+
+.target-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  background: rgba(6, 10, 20, 0.78);
+  border: 1px solid var(--border-hairline);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.target-tag-origin {
+  color: var(--text-secondary);
+  transform: translate(4px, 12px);
+}
+
+.target-tag-ue1 {
+  color: #cffafe;
+  border-color: rgba(34, 211, 238, 0.32);
+}
+
+.target-tag-ue2 {
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.36);
+}
+
+.phone-glyph {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Dynamic Plain-English "What You're Seeing" Explainer Banner */
+.explainer-banner {
+  pointer-events: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-hairline);
+  border-left: 2.5px solid var(--accent-cyan);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  max-width: 580px;
+}
+
+.explainer-banner.tone-dual {
+  border-left-color: var(--accent-gold);
+}
+
+.explainer-banner.tone-taper {
+  border-left-color: var(--status-ok);
+}
+
+.explainer-banner.tone-warning {
+  border-left-color: var(--status-warn);
+  background: rgba(24, 10, 18, 0.84);
+}
+
+.explainer-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--accent-cyan);
+  white-space: nowrap;
+}
+
+.explainer-banner.tone-dual .explainer-badge {
+  color: var(--accent-gold);
+}
+
+.explainer-banner.tone-taper .explainer-badge {
+  color: var(--status-ok);
+}
+
+.explainer-banner.tone-warning .explainer-badge {
+  color: var(--status-warn);
+}
+
+.explainer-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--text-primary);
+}
+
+/* Subtle plain-English helper subtitles under technical controls */
+.control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.control-helper {
+  margin: 1px 0 0;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
 .drawer-header {
   display: none;
 }
@@ -1028,5 +1226,22 @@ input[type='range']::-moz-range-thumb {
 
   .status-threshold {
     font-size: 9.5px;
+  }
+
+  .explainer-banner {
+    flex-direction: column;
+    gap: 3px;
+    padding: 7px 10px;
+    max-width: 100%;
+  }
+
+  .explainer-text {
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+
+  .target-tag {
+    font-size: 9px;
+    padding: 2px 5px;
   }
 }
