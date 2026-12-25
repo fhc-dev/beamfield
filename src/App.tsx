@@ -43,12 +43,13 @@ export function App() {
   const [config, setConfig] = useState<PhasedArrayConfig>(BEAM_PRESETS[0].config)
   const [exposure, setExposure] = useState<number>(BEAM_PRESETS[0].exposure ?? 1.15)
   const [slicePlane, setSlicePlane] = useState<SlicePlane>(BEAM_PRESETS[0].slicePlane ?? 'none')
-  const [autoOrbit, setAutoOrbit] = useState<boolean>(true)
+  const [autoOrbit, setAutoOrbit] = useState<boolean>(false)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [stats, setStats] = useState<RendererStats>({
     fps: 60,
     rendererName: 'WebGL2',
     steps: 84,
+    status: 'active',
   })
 
   useEffect(() => {
@@ -202,14 +203,20 @@ export function App() {
         </div>
 
         <div className="shader-meta-row">
-          <div className="shader-badge" id="shader-info-badge">
+          <div className="shader-badge" id="shader-info-badge" data-gpu-status={stats.status}>
             <span>WebGL2</span>
             <span className="meta-dot">·</span>
             <span>GLSL 300 es</span>
             <span className="meta-dot">·</span>
             <span>Ray Marching ({stats.steps} steps)</span>
             <span className="meta-dot">·</span>
-            <span className="fps-value">{stats.fps} FPS</span>
+            {stats.status === 'idle' ? (
+              <span className="gpu-idle-value">IDLE · GPU Paused</span>
+            ) : stats.status === 'hidden' ? (
+              <span className="gpu-idle-value">PAUSED · Tab Hidden</span>
+            ) : (
+              <span className="fps-value">{stats.fps} FPS</span>
+            )}
           </div>
 
           <div className="colormap-scale" aria-label="Field intensity colormap scale">

@@ -369,6 +369,11 @@ input {
   font-weight: 500;
 }
 
+.gpu-idle-value {
+  color: var(--status-ok);
+  font-weight: 500;
+}
+
 .colormap-scale {
   display: inline-flex;
   align-items: center;
