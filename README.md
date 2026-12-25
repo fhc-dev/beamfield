@@ -1,32 +1,36 @@
-# React + TypeScript + Vite
+# BeamField
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+**Pure WebGL2 + GLSL 3D Volumetric Ray Marching Renderer for 5G Massive MIMO Phased-Array Beamforming**
 
-Currently, two official plugins are available:
+Live Demo: **[fhc-dev.github.io/beamfield](https://fhc-dev.github.io/beamfield/)**
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+![BeamField v1 3D Volumetric 5G Massive MIMO Beam](docs/beamfield-v1-desktop.png)
 
-## React Compiler
+## What It Does
+BeamField is a zero-3D-engine (**no Three.js, no Babylon.js — pure WebGL2 + GLSL ES 3.00**) real-time volumetric radiation field renderer for 5G NR Uniform Planar Arrays (UPA). It evaluates phased-array electromagnetics directly on the GPU via volumetric ray marching while computing live RF antenna metrics and 2D polar cuts in TypeScript.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Pure GLSL ES 3.00 Volumetric Ray Marching**: Marches camera rays through a 3D bounding volume with Beer-Lambert optical accumulation, ACES filmic tone mapping, an interactive phase-colored antenna element lattice, and X/Y/Z cross-section plane slicing (`~84 KB` gzipped total bundle).
+- **5G NR Massive MIMO Phased Array (`4×4` to `16×16`)**: Real-time beam steering (`Azimuth` / `Elevation`), frequency presets (`3.5 GHz Sub-6` vs `28 GHz mmWave`), and complex-weight **Dual-Beam MU-MIMO** superposition.
+- **Amplitude Tapering & Grating Lobe Physics**: Switch between `Uniform`, `Hann`, `Hamming`, and `Chebyshev` tapering windows to suppress sidelobes (`-13 dB` → `< -30 dB`), or expand element spacing `d/λ` past `0.5λ` to observe physical **Grating Lobes** emerge in 3D.
+- **Synchronized RF Telemetry & 2D Polar Cuts**: Real-time `Peak Directivity (dBi)`, `HPBW (°)`, `First Sidelobe Level (dB)`, `Grating Lobe` threshold warning, and 2D Azimuth/Elevation polar radiation plots.
 
-## Expanding the Oxlint configuration
+![BeamField Grating Lobe Demo](docs/beamfield-v1-grating.png)
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+## Architecture
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```mermaid
+flowchart LR
+  UI[Control Rail · Presets · Orbit Camera] --> PHYS[phasedArray.ts<br/>UPA Weights · Tapering · Directivity · HPBW · SLL · Grating Lobe]
+  PHYS --> GL[webglBeamRenderer.ts<br/>Raw WebGL2 · GLSL 300 es Volumetric Ray Marcher]
+  PHYS --> POLAR[2D Polar Radiation Cut & RF HUD]
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Development & Verification
+
+```bash
+npm install
+npm test        # 7 unit tests verifying UPA directivity, HPBW, SLL, tapering, steering, and grating lobes
+npm run lint    # oxlint
+npm run dev     # local dev server
+npm run build   # production static bundle (base: './')
+```
