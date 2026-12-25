@@ -6,6 +6,7 @@ import {
 } from './components/TargetMarkersOverlay'
 import { ViewportCanvas, type ViewportHandle } from './components/ViewportCanvas'
 import { getBeamExplanation, type CameraProjectionState } from './lib/beamExplainer'
+import { computeTrackedAngles } from './lib/beamTracker'
 import {
   BEAM_PRESETS,
   computeRFMetrics,
@@ -90,7 +91,8 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 function formatSignedDeg(deg: number): string {
-  return deg > 0 ? `+${deg.toFixed(0)}°` : `${deg.toFixed(0)}°`
+  const rounded = Math.round(deg)
+  return rounded > 0 ? `+${rounded}°` : `${rounded}°`
 }
 
 function formatDb(val: number): string {
@@ -102,6 +104,7 @@ export function App() {
   const markersOverlayRef = useRef<TargetMarkersOverlayHandle>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const hasHydratedUrlRef = useRef(false)
+  const trackElapsedRef = useRef(0)
 
   const [initial] = useState(hydrateInitialState)
   const [activePresetId, setActivePresetId] = useState<string>(initial.presetId)
@@ -109,6 +112,7 @@ export function App() {
   const [exposure, setExposure] = useState<number>(initial.exposure)
   const [slicePlane, setSlicePlane] = useState<SlicePlane>(initial.slicePlane)
   const [autoOrbit, setAutoOrbit] = useState<boolean>(false)
+  const [trackPhone, setTrackPhone] = useState<boolean>(false)
   const [showTargets, setShowTargets] = useState<boolean>(true)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [shareCopied, setShareCopied] = useState<boolean>(false)
@@ -128,9 +132,71 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
 
-  // Debounced URL query sync via history.replaceState (~150ms)
+  // Real-time 5G NR Beam Tracking loop (pauses cleanly when tab is hidden)
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (!trackPhone || typeof window === 'undefined') return
+
+    let rafId: number | null = null
+    let lastTickMs = performance.now()
+
+    const step = (nowMs: number) => {
+      rafId = null
+      if (document.hidden) return
+
+      const dtSec = Math.min(0.05, Math.max(0, (nowMs - lastTickMs) / 1000))
+      lastTickMs = nowMs
+      trackElapsedRef.current += dtSec
+
+      const t = trackElapsedRef.current
+      setConfig((prev) => {
+        const tracked = computeTrackedAngles(t, prev.dualBeam)
+        return {
+          ...prev,
+          steerAzimuthDeg: tracked.az,
+          steerElevationDeg: tracked.el,
+          ...(prev.dualBeam
+            ? {
+                beam2AzimuthDeg: tracked.az2,
+                beam2ElevationDeg: tracked.el2,
+              }
+            : {}),
+        }
+      })
+
+      rafId = window.requestAnimationFrame(step)
+    }
+
+    const startTrackingLoop = () => {
+      if (document.hidden || rafId !== null) return
+      lastTickMs = performance.now()
+      rafId = window.requestAnimationFrame(step)
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId)
+          rafId = null
+        }
+      } else {
+        startTrackingLoop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    startTrackingLoop()
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+      }
+    }
+  }, [trackPhone])
+
+  // Debounced URL query sync via history.replaceState (~150ms); paused while live tracking
+  useEffect(() => {
+    if (typeof window === 'undefined' || trackPhone) return
     const nextSearch = encodeBeamConfigToSearch({ config, slicePlane })
 
     // Keep clean root URL on initial load unless query params were already present
@@ -147,7 +213,7 @@ export function App() {
     }, 150)
 
     return () => window.clearTimeout(timerId)
-  }, [config, slicePlane])
+  }, [config, slicePlane, trackPhone])
 
   useEffect(() => {
     return () => {
@@ -158,7 +224,10 @@ export function App() {
   }, [])
 
   const metrics = useMemo(() => computeRFMetrics(config), [config])
-  const explanation = useMemo(() => getBeamExplanation(config, metrics), [config, metrics])
+  const explanation = useMemo(
+    () => getBeamExplanation(config, metrics, { isTracking: trackPhone }),
+    [config, metrics, trackPhone],
+  )
   const freqSpec = FREQUENCY_SPECS[config.frequencyBand]
 
   const rendererOptions = useMemo(
@@ -166,8 +235,9 @@ export function App() {
       exposure,
       slicePlane,
       autoOrbit,
+      trackPhone,
     }),
-    [exposure, slicePlane, autoOrbit],
+    [exposure, slicePlane, autoOrbit, trackPhone],
   )
 
   const handleStats = useCallback((nextStats: RendererStats) => {
@@ -197,7 +267,26 @@ export function App() {
     }, 1800)
   }, [config, slicePlane])
 
+  const handleToggleTrackPhone = () => {
+    setTrackPhone((prev) => {
+      const next = !prev
+      if (next) {
+        setActivePresetId('custom')
+      } else {
+        setConfig((c) => ({
+          ...c,
+          steerAzimuthDeg: Math.round(c.steerAzimuthDeg),
+          steerElevationDeg: Math.round(c.steerElevationDeg),
+          beam2AzimuthDeg: Math.round(c.beam2AzimuthDeg),
+          beam2ElevationDeg: Math.round(c.beam2ElevationDeg),
+        }))
+      }
+      return next
+    })
+  }
+
   const applyPreset = (preset: BeamPreset) => {
+    setTrackPhone(false)
     setActivePresetId(preset.id)
     setConfig({ ...preset.config })
     if (preset.exposure !== undefined) setExposure(preset.exposure)
@@ -205,6 +294,14 @@ export function App() {
   }
 
   const updateConfig = <K extends keyof PhasedArrayConfig>(key: K, value: PhasedArrayConfig[K]) => {
+    if (
+      key === 'steerAzimuthDeg' ||
+      key === 'steerElevationDeg' ||
+      key === 'beam2AzimuthDeg' ||
+      key === 'beam2ElevationDeg'
+    ) {
+      setTrackPhone(false)
+    }
     setActivePresetId('custom')
     setConfig((prev) => ({ ...prev, [key]: value }))
   }
@@ -493,6 +590,7 @@ export function App() {
                 type="button"
                 className="inline-action"
                 onClick={() => {
+                  setTrackPhone(false)
                   setActivePresetId('custom')
                   setConfig((prev) => ({
                     ...prev,
@@ -629,34 +727,46 @@ export function App() {
           <section className="control-section">
             <div className="section-header-row">
               <span className="section-label">Volumetric Optics</span>
-              <div className="optics-actions">
-                <button
-                  id="btn-toggle-targets"
-                  type="button"
-                  aria-pressed={showTargets}
-                  className={`chip-toggle${showTargets ? ' is-active' : ''}`}
-                  title="Show or hide 3D-projected 5G Array and Phone UE target markers"
-                  onClick={() => setShowTargets((prev) => !prev)}
-                >
-                  Targets
-                </button>
-                <button
-                  id="btn-auto-orbit"
-                  type="button"
-                  className={`chip-toggle${autoOrbit ? ' is-active' : ''}`}
-                  onClick={() => setAutoOrbit((prev) => !prev)}
-                >
-                  Auto-Orbit
-                </button>
-                <button
-                  id="btn-reset-view"
-                  type="button"
-                  className="chip-toggle"
-                  onClick={() => viewportRef.current?.resetCamera()}
-                >
-                  Reset
-                </button>
-              </div>
+              <button
+                id="btn-reset-view"
+                type="button"
+                className="inline-action"
+                onClick={() => viewportRef.current?.resetCamera()}
+              >
+                Reset View
+              </button>
+            </div>
+
+            <div className="optics-actions optics-actions-row">
+              <button
+                id="btn-track-phone"
+                type="button"
+                aria-pressed={trackPhone}
+                className={`chip-toggle chip-track${trackPhone ? ' is-active' : ''}`}
+                title="Animate moving phone target(s) while the 5G array tracks them in real time"
+                onClick={handleToggleTrackPhone}
+              >
+                Track Phone
+              </button>
+              <button
+                id="btn-toggle-targets"
+                type="button"
+                aria-pressed={showTargets}
+                className={`chip-toggle${showTargets ? ' is-active' : ''}`}
+                title="Show or hide 3D-projected 5G Array and Phone UE target markers"
+                onClick={() => setShowTargets((prev) => !prev)}
+              >
+                Targets
+              </button>
+              <button
+                id="btn-auto-orbit"
+                type="button"
+                aria-pressed={autoOrbit}
+                className={`chip-toggle${autoOrbit ? ' is-active' : ''}`}
+                onClick={() => setAutoOrbit((prev) => !prev)}
+              >
+                Auto-Orbit
+              </button>
             </div>
 
             <div className="slider-group">

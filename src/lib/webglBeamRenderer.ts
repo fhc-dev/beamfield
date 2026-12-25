@@ -16,6 +16,7 @@ export interface RendererOptions {
   exposure: number // 0.5 .. 2.2
   slicePlane: SlicePlane
   autoOrbit: boolean
+  trackPhone?: boolean
 }
 
 export type RendererStatus = 'active' | 'idle' | 'hidden'
@@ -776,7 +777,8 @@ export class WebGLBeamRenderer {
     const changed =
       this.options.exposure !== nextOptions.exposure ||
       this.options.slicePlane !== nextOptions.slicePlane ||
-      this.options.autoOrbit !== nextOptions.autoOrbit
+      this.options.autoOrbit !== nextOptions.autoOrbit ||
+      Boolean(this.options.trackPhone) !== Boolean(nextOptions.trackPhone)
     this.options = nextOptions
     if (changed) {
       this.requestRender()
@@ -1040,7 +1042,9 @@ export class WebGLBeamRenderer {
       this.distance = this.targetDistance
     }
 
-    if (this.options.autoOrbit || !cameraSettled) {
+    const isContinuous = this.options.autoOrbit || Boolean(this.options.trackPhone)
+
+    if (isContinuous || !cameraSettled) {
       this.elapsedAnimSec += dtSec
     }
 
@@ -1072,7 +1076,7 @@ export class WebGLBeamRenderer {
     const keepRunning = shouldContinueRenderLoop({
       disposed: this.disposed,
       isHidden: this.isHidden,
-      autoOrbit: this.options.autoOrbit,
+      autoOrbit: isContinuous,
       dirty: this.dirty,
       cameraSettled,
     })
