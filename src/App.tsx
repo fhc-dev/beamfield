@@ -102,6 +102,7 @@ function formatDb(val: number): string {
 export function App() {
   const viewportRef = useRef<ViewportHandle>(null)
   const markersOverlayRef = useRef<TargetMarkersOverlayHandle>(null)
+  const presetsBarRef = useRef<HTMLElement | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const hasHydratedUrlRef = useRef(false)
   const trackElapsedRef = useRef(0)
@@ -116,12 +117,33 @@ export function App() {
   const [showTargets, setShowTargets] = useState<boolean>(true)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [shareCopied, setShareCopied] = useState<boolean>(false)
+  const [presetsOverflowRight, setPresetsOverflowRight] = useState<boolean>(false)
   const [stats, setStats] = useState<RendererStats>({
     fps: 60,
     rendererName: 'WebGL2',
     steps: 84,
     status: 'active',
   })
+
+  const syncPresetsOverflow = useCallback(() => {
+    const el = presetsBarRef.current
+    if (!el) return
+    const hasMoreRight = el.scrollWidth - el.clientWidth - el.scrollLeft > 4
+    setPresetsOverflowRight(hasMoreRight)
+  }, [])
+
+  useEffect(() => {
+    const el = presetsBarRef.current
+    if (!el) return
+    syncPresetsOverflow()
+    const observer = new ResizeObserver(syncPresetsOverflow)
+    observer.observe(el)
+    window.addEventListener('resize', syncPresetsOverflow)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', syncPresetsOverflow)
+    }
+  }, [syncPresetsOverflow])
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -339,7 +361,6 @@ export function App() {
           <div className="brand-top-row">
             <div className="brand-title-row">
               <h1 className="brand-title">BEAMFIELD</h1>
-              <span className="brand-version">5G NR UPA</span>
             </div>
 
             <div className="brand-actions">
@@ -376,24 +397,34 @@ export function App() {
           </p>
         </div>
 
-        <nav className="presets-bar" aria-label="Beamforming presets">
-          {BEAM_PRESETS.map((preset) => {
-            const isActive = activePresetId === preset.id
-            return (
-              <button
-                key={preset.id}
-                id={`preset-${preset.id}`}
-                type="button"
-                className={`preset-btn${isActive ? ' is-active' : ''}`}
-                title={preset.description}
-                onClick={() => applyPreset(preset)}
-              >
-                <span className="preset-label-full">{preset.name}</span>
-                <span className="preset-label-short">{preset.shortName}</span>
-              </button>
-            )
-          })}
-        </nav>
+        <div className={`presets-scroll-wrap${presetsOverflowRight ? ' has-overflow-right' : ''}`}>
+          <nav
+            ref={presetsBarRef}
+            className="presets-bar"
+            aria-label="Beamforming presets"
+            onScroll={syncPresetsOverflow}
+          >
+            {BEAM_PRESETS.map((preset) => {
+              const isActive = activePresetId === preset.id
+              return (
+                <button
+                  key={preset.id}
+                  id={`preset-${preset.id}`}
+                  type="button"
+                  className={`preset-btn${isActive ? ' is-active' : ''}`}
+                  title={preset.description}
+                  onClick={() => applyPreset(preset)}
+                >
+                  <span className="preset-label-full">{preset.name}</span>
+                  <span className="preset-label-short">{preset.shortName}</span>
+                </button>
+              )
+            })}
+          </nav>
+          <span className="presets-scroll-cue" aria-hidden="true">
+            ›
+          </span>
+        </div>
       </header>
 
       {/* Bottom-Left Plain-English Explainer + Telemetry HUD + Shader Info */}
@@ -404,7 +435,9 @@ export function App() {
           role="status"
           aria-live="polite"
         >
-          <span className="explainer-badge">{explanation.badge}</span>
+          {explanation.tone !== 'normal' && (
+            <span className="explainer-badge">{explanation.badge}</span>
+          )}
           <p className="explainer-text">{explanation.text}</p>
         </div>
 
