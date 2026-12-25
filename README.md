@@ -1,5 +1,7 @@
 # BeamField
 
+[![CI](https://github.com/fhc-dev/beamfield/actions/workflows/ci.yml/badge.svg)](https://github.com/fhc-dev/beamfield/actions/workflows/ci.yml)
+
 **Pure WebGL2 + GLSL 3D Volumetric Ray Marching Renderer for 5G Massive MIMO Phased-Array Beamforming**
 
 Live Demo: **[fhc-dev.github.io/beamfield](https://fhc-dev.github.io/beamfield/)**

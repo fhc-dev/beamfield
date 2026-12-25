@@ -12,6 +12,12 @@ import {
   type SlicePlane,
   type TaperWindow,
 } from './lib/phasedArray'
+import {
+  decodeBeamConfigFromSearch,
+  encodeBeamConfigToSearch,
+  matchPresetId,
+  type BeamUrlState,
+} from './lib/urlState'
 import type { RendererStats } from './lib/webglBeamRenderer'
 
 const ARRAY_SIZES: ArrayDimension[] = [4, 8, 12, 16]
@@ -28,6 +34,56 @@ const SLICE_OPTIONS: { id: SlicePlane; label: string }[] = [
   { id: 'z', label: 'Z' },
 ]
 
+const DEFAULT_URL_STATE: BeamUrlState = {
+  config: BEAM_PRESETS[0].config,
+  slicePlane: BEAM_PRESETS[0].slicePlane ?? 'none',
+}
+
+function hydrateInitialState(): {
+  config: PhasedArrayConfig
+  slicePlane: SlicePlane
+  presetId: string
+  exposure: number
+} {
+  const search = typeof window !== 'undefined' ? window.location.search : ''
+  const decoded = decodeBeamConfigFromSearch(search, DEFAULT_URL_STATE)
+  const presetId = matchPresetId(decoded)
+  const matchedPreset = BEAM_PRESETS.find((p) => p.id === presetId)
+  return {
+    config: decoded.config,
+    slicePlane: decoded.slicePlane,
+    presetId,
+    exposure: matchedPreset?.exposure ?? 1.15,
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall back to execCommand copy below
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    textarea.style.pointerEvents = 'none'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 function formatSignedDeg(deg: number): string {
   return deg > 0 ? `+${deg.toFixed(0)}°` : `${deg.toFixed(0)}°`
 }
@@ -38,13 +94,17 @@ function formatDb(val: number): string {
 
 export function App() {
   const viewportRef = useRef<ViewportHandle>(null)
+  const copiedTimerRef = useRef<number | null>(null)
+  const hasHydratedUrlRef = useRef(false)
 
-  const [activePresetId, setActivePresetId] = useState<string>(BEAM_PRESETS[0].id)
-  const [config, setConfig] = useState<PhasedArrayConfig>(BEAM_PRESETS[0].config)
-  const [exposure, setExposure] = useState<number>(BEAM_PRESETS[0].exposure ?? 1.15)
-  const [slicePlane, setSlicePlane] = useState<SlicePlane>(BEAM_PRESETS[0].slicePlane ?? 'none')
+  const [initial] = useState(hydrateInitialState)
+  const [activePresetId, setActivePresetId] = useState<string>(initial.presetId)
+  const [config, setConfig] = useState<PhasedArrayConfig>(initial.config)
+  const [exposure, setExposure] = useState<number>(initial.exposure)
+  const [slicePlane, setSlicePlane] = useState<SlicePlane>(initial.slicePlane)
   const [autoOrbit, setAutoOrbit] = useState<boolean>(false)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
+  const [shareCopied, setShareCopied] = useState<boolean>(false)
   const [stats, setStats] = useState<RendererStats>({
     fps: 60,
     rendererName: 'WebGL2',
@@ -61,6 +121,35 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen])
 
+  // Debounced URL query sync via history.replaceState (~150ms)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const nextSearch = encodeBeamConfigToSearch({ config, slicePlane })
+
+    // Keep clean root URL on initial load unless query params were already present
+    if (!hasHydratedUrlRef.current) {
+      hasHydratedUrlRef.current = true
+      if (!window.location.search) return
+    }
+
+    const timerId = window.setTimeout(() => {
+      if (window.location.search !== nextSearch) {
+        const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`
+        window.history.replaceState(null, '', nextUrl)
+      }
+    }, 150)
+
+    return () => window.clearTimeout(timerId)
+  }, [config, slicePlane])
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+    }
+  }, [])
+
   const metrics = useMemo(() => computeRFMetrics(config), [config])
   const freqSpec = FREQUENCY_SPECS[config.frequencyBand]
 
@@ -76,6 +165,25 @@ export function App() {
   const handleStats = useCallback((nextStats: RendererStats) => {
     setStats(nextStats)
   }, [])
+
+  const handleShareLink = useCallback(async () => {
+    if (typeof window === 'undefined') return
+    const nextSearch = encodeBeamConfigToSearch({ config, slicePlane })
+    const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`
+    if (window.location.search !== nextSearch) {
+      window.history.replaceState(null, '', nextUrl)
+    }
+
+    await copyTextToClipboard(window.location.href)
+    setShareCopied(true)
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current)
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setShareCopied(false)
+      copiedTimerRef.current = null
+    }, 1800)
+  }, [config, slicePlane])
 
   const applyPreset = (preset: BeamPreset) => {
     setActivePresetId(preset.id)
@@ -113,10 +221,36 @@ export function App() {
       {/* Top Editorial Bar: Brand + Quick Presets */}
       <header className="top-bar">
         <div className="brand-block">
-          <div className="brand-title-row">
-            <h1 className="brand-title">BEAMFIELD</h1>
-            <span className="brand-version">5G NR UPA</span>
+          <div className="brand-top-row">
+            <div className="brand-title-row">
+              <h1 className="brand-title">BEAMFIELD</h1>
+              <span className="brand-version">5G NR UPA</span>
+            </div>
+
+            <div className="brand-actions">
+              <button
+                id="btn-share-link"
+                type="button"
+                className={`share-link-btn${shareCopied ? ' is-copied' : ''}`}
+                title="Copy deep link to current beamforming configuration"
+                onClick={handleShareLink}
+              >
+                {shareCopied ? 'Copied!' : 'Share Link'}
+              </button>
+
+              <button
+                id="mobile-inspector-toggle"
+                type="button"
+                className="mobile-drawer-toggle"
+                aria-expanded={drawerOpen}
+                aria-controls="instrument-rail"
+                onClick={() => setDrawerOpen(true)}
+              >
+                Controls
+              </button>
+            </div>
           </div>
+
           <p className="brand-subtitle brand-subtitle-full">
             {config.nx}×{config.ny} Massive MIMO · {freqSpec.label} ·{' '}
             {metrics.apertureWidthMm.toFixed(0)}×{metrics.apertureHeightMm.toFixed(0)} mm
@@ -145,17 +279,6 @@ export function App() {
             )
           })}
         </nav>
-
-        <button
-          id="mobile-inspector-toggle"
-          type="button"
-          className="mobile-drawer-toggle"
-          aria-expanded={drawerOpen}
-          aria-controls="instrument-rail"
-          onClick={() => setDrawerOpen(true)}
-        >
-          Controls
-        </button>
       </header>
 
       {/* Bottom-Left Telemetry HUD + Shader Info */}
