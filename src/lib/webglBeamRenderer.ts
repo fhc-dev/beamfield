@@ -17,10 +17,49 @@ export interface RendererOptions {
   autoOrbit: boolean
 }
 
+export type RendererStatus = 'active' | 'idle' | 'hidden'
+
 export interface RendererStats {
   fps: number
   rendererName: string
   steps: number
+  status: RendererStatus
+}
+
+export interface CameraMotionState {
+  yaw: number
+  pitch: number
+  distance: number
+  targetYaw: number
+  targetPitch: number
+  targetDistance: number
+}
+
+export const CAMERA_SETTLE_EPSILON = 1e-4
+
+/**
+ * Returns true when damped camera angles and zoom distance have converged to their targets.
+ */
+export function isCameraSettled(cam: CameraMotionState, eps = CAMERA_SETTLE_EPSILON): boolean {
+  return (
+    Math.abs(cam.targetYaw - cam.yaw) <= eps &&
+    Math.abs(cam.targetPitch - cam.pitch) <= eps &&
+    Math.abs(cam.targetDistance - cam.distance) <= eps
+  )
+}
+
+/**
+ * Determines whether the requestAnimationFrame loop should schedule another frame.
+ */
+export function shouldContinueRenderLoop(params: {
+  disposed: boolean
+  isHidden: boolean
+  autoOrbit: boolean
+  dirty: boolean
+  cameraSettled: boolean
+}): boolean {
+  if (params.disposed || params.isHidden) return false
+  return params.autoOrbit || params.dirty || !params.cameraSettled
 }
 
 const AF_LUT_WIDTH = 512
@@ -598,12 +637,16 @@ export class WebGLBeamRenderer {
   private lastPinchDist: number | null = null
   private isDragging = false
 
-  // Animation loop & FPS telemetry
+  // On-demand dirty-flag & visibility-pause loop state
   private rafId: number | null = null
-  private startTimeMs = 0
+  private dirty = true
+  private isHidden = false
+  private status: RendererStatus = 'active'
+  private elapsedAnimSec = 0
   private lastFrameMs = 0
   private frameCounter = 0
   private fpsAccumStartMs = 0
+  private lastReportedFps = 60
   private disposed = false
   private onStats?: (stats: RendererStats) => void
   private rendererName = 'WebGL2'
@@ -632,6 +675,7 @@ export class WebGLBeamRenderer {
     this.config = initialConfig
     this.options = initialOptions
     this.onStats = onStats
+    this.isHidden = typeof document !== 'undefined' ? document.hidden : false
 
     const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info')
     if (dbgInfo) {
@@ -685,25 +729,59 @@ export class WebGLBeamRenderer {
       uMarchSteps: gl.getUniformLocation(this.program, 'uMarchSteps'),
     }
 
+    const now = performance.now()
+    this.lastFrameMs = now
+    this.fpsAccumStartMs = now
+
     this.syncPhysicsBuffers()
     this.bindInputListeners()
     this.resize()
-    this.startLoop()
+    if (this.isHidden) {
+      this.dirty = true
+      this.emitStats('hidden')
+    } else {
+      this.requestRender()
+    }
+  }
+
+  public requestRender(): void {
+    this.dirty = true
+    if (this.disposed || this.isHidden) return
+
+    if (this.rafId === null) {
+      const now = performance.now()
+      this.lastFrameMs = now
+      this.fpsAccumStartMs = now
+      this.frameCounter = 0
+      if (this.status !== 'active') {
+        this.emitStats('active')
+      }
+      this.rafId = requestAnimationFrame(this.tick)
+    }
   }
 
   public updateConfig(nextConfig: PhasedArrayConfig): void {
     this.config = nextConfig
     this.syncPhysicsBuffers()
+    this.requestRender()
   }
 
   public updateOptions(nextOptions: RendererOptions): void {
+    const changed =
+      this.options.exposure !== nextOptions.exposure ||
+      this.options.slicePlane !== nextOptions.slicePlane ||
+      this.options.autoOrbit !== nextOptions.autoOrbit
     this.options = nextOptions
+    if (changed) {
+      this.requestRender()
+    }
   }
 
   public resetCamera(): void {
     this.targetYaw = this.defaultYaw
     this.targetPitch = this.defaultPitch
     this.targetDistance = this.defaultDistance
+    this.requestRender()
   }
 
   public resize(): void {
@@ -716,6 +794,7 @@ export class WebGLBeamRenderer {
       this.canvas.width = width
       this.canvas.height = height
       this.gl.viewport(0, 0, width, height)
+      this.requestRender()
     }
   }
 
@@ -733,6 +812,17 @@ export class WebGLBeamRenderer {
       this.gl.deleteVertexArray(this.vao)
     }
     this.gl.deleteProgram(this.program)
+  }
+
+  private emitStats(status: RendererStatus, fps = this.lastReportedFps): void {
+    this.status = status
+    this.lastReportedFps = fps
+    this.onStats?.({
+      fps,
+      rendererName: this.rendererName,
+      steps: this.marchSteps,
+      status,
+    })
   }
 
   private syncPhysicsBuffers(): void {
@@ -819,16 +909,19 @@ export class WebGLBeamRenderer {
     if (this.activePointers.size === 1) {
       const dx = e.clientX - prev.x
       const dy = e.clientY - prev.y
+      if (dx === 0 && dy === 0) return
       this.targetYaw -= dx * 0.0068
       this.targetPitch = Math.max(-1.38, Math.min(1.38, this.targetPitch + dy * 0.0062))
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      this.requestRender()
     } else if (this.activePointers.size === 2) {
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
       const pts = Array.from(this.activePointers.values())
       const nextDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
-      if (this.lastPinchDist !== null && nextDist > 0) {
+      if (this.lastPinchDist !== null && nextDist > 0 && nextDist !== this.lastPinchDist) {
         const scale = this.lastPinchDist / nextDist
         this.targetDistance = Math.max(2.6, Math.min(9.2, this.targetDistance * scale))
+        this.requestRender()
       }
       this.lastPinchDist = nextDist
     }
@@ -844,17 +937,43 @@ export class WebGLBeamRenderer {
     }
     if (this.activePointers.size === 0) {
       this.isDragging = false
+      if (this.options.autoOrbit) {
+        this.requestRender()
+      }
     }
   }
 
   private handleWheel = (e: WheelEvent): void => {
     e.preventDefault()
     const delta = Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120)
+    if (delta === 0) return
     this.targetDistance = Math.max(2.6, Math.min(9.2, this.targetDistance * (1 + delta * 0.0014)))
+    this.requestRender()
   }
 
   private handleDoubleClick = (): void => {
     this.resetCamera()
+  }
+
+  private handleVisibilityChange = (): void => {
+    const hidden = typeof document !== 'undefined' && document.hidden
+    this.isHidden = hidden
+
+    if (hidden) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId)
+        this.rafId = null
+      }
+      this.emitStats('hidden')
+      return
+    }
+
+    // Reset frame timer on return so camera delta never jumps, then redraw cleanly
+    const now = performance.now()
+    this.lastFrameMs = now
+    this.fpsAccumStartMs = now
+    this.frameCounter = 0
+    this.requestRender()
   }
 
   private bindInputListeners(): void {
@@ -864,6 +983,9 @@ export class WebGLBeamRenderer {
     this.canvas.addEventListener('pointercancel', this.handlePointerUp)
     this.canvas.addEventListener('wheel', this.handleWheel, { passive: false })
     this.canvas.addEventListener('dblclick', this.handleDoubleClick)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange)
+    }
   }
 
   private unbindInputListeners(): void {
@@ -873,60 +995,88 @@ export class WebGLBeamRenderer {
     this.canvas.removeEventListener('pointercancel', this.handlePointerUp)
     this.canvas.removeEventListener('wheel', this.handleWheel)
     this.canvas.removeEventListener('dblclick', this.handleDoubleClick)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange)
+    }
   }
 
-  private startLoop(): void {
-    this.startTimeMs = performance.now()
-    this.lastFrameMs = this.startTimeMs
-    this.fpsAccumStartMs = this.startTimeMs
-    this.frameCounter = 0
+  private tick = (nowMs: number): void => {
+    this.rafId = null
+    if (this.disposed || this.isHidden) return
 
-    const tick = (nowMs: number) => {
-      if (this.disposed) return
-      const frameDeltaMs = nowMs - this.lastFrameMs
-      const dtSec = Math.min(0.05, Math.max(0.001, frameDeltaMs / 1000))
-      this.lastFrameMs = nowMs
+    const frameDeltaMs = Math.max(0, nowMs - this.lastFrameMs)
+    const dtSec = Math.min(0.05, Math.max(0.001, frameDeltaMs / 1000))
+    this.lastFrameMs = nowMs
 
-      if (this.options.autoOrbit && !this.isDragging) {
-        this.targetYaw += dtSec * 0.22
-      }
-
-      const damp = 1 - Math.exp(-dtSec * 10.5)
-      this.yaw += (this.targetYaw - this.yaw) * damp
-      this.pitch += (this.targetPitch - this.pitch) * damp
-      this.distance += (this.targetDistance - this.distance) * damp
-
-      this.renderFrame((nowMs - this.startTimeMs) / 1000)
-
-      this.frameCounter++
-      const elapsedFpsMs = nowMs - this.fpsAccumStartMs
-      if (elapsedFpsMs >= 450) {
-        const fps = Math.round((this.frameCounter * 1000) / elapsedFpsMs)
-        this.frameCounter = 0
-        this.fpsAccumStartMs = nowMs
-
-        // Adaptively scale resolution/steps if GPU frame rate drops below 24 FPS
-        if (fps < 22 && (this.renderScale > 0.45 || this.marchSteps > 64)) {
-          this.renderScale = Math.max(0.45, this.renderScale * 0.82)
-          this.marchSteps = 64
-          this.resize()
-        } else if (!this.isSoftwareGpu && fps >= 55 && this.renderScale < 1.0) {
-          this.renderScale = Math.min(1.0, this.renderScale * 1.1)
-          this.marchSteps = 84
-          this.resize()
-        }
-
-        this.onStats?.({
-          fps,
-          rendererName: this.rendererName,
-          steps: this.marchSteps,
-        })
-      }
-
-      this.rafId = requestAnimationFrame(tick)
+    if (this.options.autoOrbit && !this.isDragging) {
+      this.targetYaw += dtSec * 0.22
     }
 
-    this.rafId = requestAnimationFrame(tick)
+    const damp = 1 - Math.exp(-dtSec * 10.5)
+    this.yaw += (this.targetYaw - this.yaw) * damp
+    this.pitch += (this.targetPitch - this.pitch) * damp
+    this.distance += (this.targetDistance - this.distance) * damp
+
+    const cameraSettled = isCameraSettled({
+      yaw: this.yaw,
+      pitch: this.pitch,
+      distance: this.distance,
+      targetYaw: this.targetYaw,
+      targetPitch: this.targetPitch,
+      targetDistance: this.targetDistance,
+    })
+
+    if (cameraSettled && !this.options.autoOrbit && !this.isDragging) {
+      this.yaw = this.targetYaw
+      this.pitch = this.targetPitch
+      this.distance = this.targetDistance
+    }
+
+    if (this.options.autoOrbit || !cameraSettled) {
+      this.elapsedAnimSec += dtSec
+    }
+
+    // Clear dirty before draw; adaptive resize below may re-mark dirty for a crisp follow-up frame
+    this.dirty = false
+    this.renderFrame(this.elapsedAnimSec)
+
+    this.frameCounter++
+    const elapsedFpsMs = nowMs - this.fpsAccumStartMs
+    if (elapsedFpsMs >= 450) {
+      const fps = Math.round((this.frameCounter * 1000) / elapsedFpsMs)
+      this.frameCounter = 0
+      this.fpsAccumStartMs = nowMs
+
+      // Adaptively scale resolution/steps if GPU frame rate drops below 22 FPS
+      if (fps < 22 && (this.renderScale > 0.45 || this.marchSteps > 64)) {
+        this.renderScale = Math.max(0.45, this.renderScale * 0.82)
+        this.marchSteps = 64
+        this.resize()
+      } else if (!this.isSoftwareGpu && fps >= 55 && this.renderScale < 1.0) {
+        this.renderScale = Math.min(1.0, this.renderScale * 1.1)
+        this.marchSteps = 84
+        this.resize()
+      }
+
+      this.emitStats('active', fps)
+    }
+
+    const keepRunning = shouldContinueRenderLoop({
+      disposed: this.disposed,
+      isHidden: this.isHidden,
+      autoOrbit: this.options.autoOrbit,
+      dirty: this.dirty,
+      cameraSettled,
+    })
+
+    if (keepRunning) {
+      if (this.status !== 'active') {
+        this.emitStats('active')
+      }
+      this.rafId = requestAnimationFrame(this.tick)
+    } else {
+      this.emitStats('idle')
+    }
   }
 
   private renderFrame(elapsedSec: number): void {
