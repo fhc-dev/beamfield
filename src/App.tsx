@@ -847,7 +847,7 @@ export function App() {
           />
 
           <p className="viewport-hint">
-            Drag canvas to orbit · Scroll / pinch to zoom · Double-click to reset
+            Drag to orbit · Scroll to zoom · Double-click to reset
           </p>
         </div>
       </aside>
